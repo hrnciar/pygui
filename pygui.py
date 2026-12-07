@@ -480,14 +480,25 @@ class DebuggerGUI:
         locals_list = []
         try:
             block = frame.block()
+        except RuntimeError:
+            return []
+
+        while block is not None:
             for symbol in block:
                 if symbol.is_argument or symbol.is_variable:
+                    try:
+                        value = str(symbol.value(frame))
+                    except gdb.error as e:
+                        value = f"<error: {e}>"
+
                     locals_list.append({
-                        'name': symbol.name,
-                        'value': str(symbol.value(frame))
-                    })
-        except Exception:
-            pass
+                            'name': symbol.name,
+                            'value': value
+                        })
+            if block.function is not None:
+                break
+            block = block.superblock
+
         return locals_list
 
     @in_gdb_thread
