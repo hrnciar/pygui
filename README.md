@@ -26,7 +26,7 @@ This is a proof-of-concept GUI for GDB that leverages the GDB Python API to prov
 
 ## Requirements
 
-- GDB with Python support (GDB 7.0 or later recommended)
+- GDB with Python support (GDB 14.0 or later recommended)
 - Python 3.x
 - tkinter (usually included with Python)
 

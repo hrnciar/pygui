@@ -405,7 +405,8 @@ class DebuggerGUI:
         selected = gdb.selected_frame()
         while frame is not None:
             sal = frame.find_sal()
-            disassembly_data, pc_value = self.get_disassembly_data(frame)
+            pc_value = frame.pc()
+            disassembly_data, pc_offset = self.get_disassembly_data(pc_value)
             locals_data = self.get_locals_data(frame)
             frames.append({
                 'frame_num': frame_num,
@@ -417,6 +418,7 @@ class DebuggerGUI:
                 'is_selected': frame == selected,
                 'disassembly': disassembly_data,
                 'pc': pc_value,
+                'pc_offset': pc_offset,
                 'locals': locals_data
             })
             frame = frame.older()
@@ -441,15 +443,19 @@ class DebuggerGUI:
             self.refresh_breakpoints()
 
     @in_gdb_thread
-    def get_disassembly_data(self, frame):
+    def get_disassembly_data(self, pc):
         try:
-            block = gdb.block_for_pc(frame.pc())
-            while block.function is None:
-                block = block.superblock
-            disassembly_data = frame.architecture().disassemble(block.start, end_pc=block.end-1)
-            return disassembly_data, frame.pc()
-        except Exception:
+            insns = gdb.execute_mi("-data-disassemble", "-a", hex(pc), "--", "0")["asm_insns"]
+        except gdb.error:
             return [], None
+        disassembly = []
+        pc_offset = None
+        for i in insns:
+            addr = int(i['address'], 16)
+            disassembly.append({'addr': addr, 'asm': i['inst']})
+            if addr == pc:
+                pc_offset = i['offset']
+        return disassembly, pc_offset
 
     @in_gdb_thread
     def get_breakpoint_data(self):
@@ -524,17 +530,8 @@ class DebuggerGUI:
         # When there is no running frame, get the main source file from the symbol table
         main_symbol = gdb.lookup_global_symbol("main")
         if main_symbol and main_symbol.symtab:
-            disassembly_data = []
-            pc_value = None
-            try:
-                block = gdb.block_for_pc(int(main_symbol.value().address))
-                while block.function is None:
-                    block = block.superblock
-                arch = gdb.selected_inferior().architecture()
-                disassembly_data = arch.disassemble(block.start, end_pc=block.end - 1)
-                pc_value = int(main_symbol.value().address)
-            except Exception:
-                pass
+            pc_value = int(main_symbol.value().address)
+            disassembly_data, pc_offset = self.get_disassembly_data(pc_value)
             path = main_symbol.symtab.fullname()
             line = main_symbol.line
             self.stop_queue.put({'frames': [{
@@ -547,6 +544,7 @@ class DebuggerGUI:
                 'is_selected': True,
                 'disassembly': disassembly_data,
                 'pc': pc_value,
+                'pc_offset': pc_offset,
                 'locals': [],
             }], 'breakpoints': self.get_breakpoint_data()})
             try:
@@ -563,6 +561,7 @@ class DebuggerGUI:
         function_name = stop_info[0]['function_name']
         file_name = stop_info[0]['file_name']
         reason = stop_info[0]['reason']
+        pc_offset = stop_info[0]['pc_offset']
         self.current_disassembly = stop_info[0]['disassembly']
         self.current_pc = stop_info[0]['pc']
         self.current_path = path
@@ -577,7 +576,13 @@ class DebuggerGUI:
             self.statusbar.config(text="Program not running. Use 'run' to begin.")
             self.set_toolbar_state("idle")
         else:
-            self.statusbar.config(text=f"Stopped ({reason}) in {function_name}() at {file_name}:{line_number} - {path}")
+            if file_name is not None:
+                where = f"in {function_name}() at {file_name}:{line_number} - {path}"
+            elif pc_offset is not None:
+                where = f"in {function_name}+{pc_offset}"
+            else:
+                where = "at an unknown location"
+            self.statusbar.config(text=f"Stopped ({reason}) {where}")
             self.set_toolbar_state("stopped")
         self.last_selected_frame_level = 0
         self.update_breakpoint_view()
@@ -781,8 +786,8 @@ class DebuggerGUI:
 
     @in_gui_thread
     def toggle_view(self, mode):
-        self.view_mode = mode
         if mode == "source" and self.current_path:
+            self.view_mode = mode
             self.step_btn.grid()
             self.next_btn.grid()
             self.stepi_btn.grid_remove()
@@ -792,6 +797,7 @@ class DebuggerGUI:
             self.asm_btn.configure(style="Inactive.TButton")
 
         elif mode == "asm" and self.current_disassembly:
+            self.view_mode = mode
             self.step_btn.grid_remove()
             self.next_btn.grid_remove()
             self.stepi_btn.grid()
